@@ -32,6 +32,7 @@ import type { AcpClient } from './connection.js'
 import { SessionManager, toToolCallLocations, toToolKind, type PiAcpSession } from './session.js'
 import { SessionStore } from './session-store.js'
 import type { FormElicitationSupport } from './extension-ui-form.js'
+import { handoffSpawnArgs } from './mcp-handoff.js'
 import { PiRpcProcess, PiRpcSpawnError } from '../pi-rpc/process.js'
 import { listPiSessions, findPiSession, readPiSessionTitle } from './pi-sessions.js'
 import { displayedCustomMessageText, piAssistantReplayChunks, normalizePiMessageText } from './translate/pi-messages.js'
@@ -249,12 +250,14 @@ export class PiAcpAgent {
 
       const cwd = opts?.cwd ?? stored.cwd
 
+      const handoffExtras = handoffSpawnArgs(opts?.mcpServers ?? [])
       let proc: PiRpcProcess
       try {
         proc = await PiRpcProcess.spawn({
           cwd,
           sessionPath: stored.sessionFile,
-          piCommand: process.env.PI_ACP_PI_COMMAND
+          piCommand: process.env.PI_ACP_PI_COMMAND,
+          ...handoffExtras
         })
       } catch (e: any) {
         if (e?.name === 'PiRpcSpawnError') {
@@ -347,7 +350,8 @@ export class PiAcpAgent {
       checkForUpdates && version ? buildUpdateNotice(version) : null
     )
 
-    // Pi doesn't support mcpServers, but we accept and store.
+    // MCP servers mount on the pi process through the bundled bridge extension
+    // (spawn env + --extension); the stored copy stays as the session record.
     const session = await this.sessions.create({
       cwd: params.cwd,
       mcpServers: params.mcpServers,
