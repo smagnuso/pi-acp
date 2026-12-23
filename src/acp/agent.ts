@@ -250,14 +250,13 @@ export class PiAcpAgent {
 
       const cwd = opts?.cwd ?? stored.cwd
 
-      const handoffExtras = handoffSpawnArgs(opts?.mcpServers ?? [])
       let proc: PiRpcProcess
       try {
         proc = await PiRpcProcess.spawn({
           cwd,
           sessionPath: stored.sessionFile,
           piCommand: process.env.PI_ACP_PI_COMMAND,
-          ...handoffExtras
+          ...handoffSpawnArgs(opts?.mcpServers ?? [])
         })
       } catch (e: any) {
         if (e?.name === 'PiRpcSpawnError') {
@@ -313,7 +312,7 @@ export class PiAcpAgent {
       _meta: { steering: { supported: true } },
       agentCapabilities: {
         loadSession: true,
-        mcpCapabilities: { http: false, sse: false },
+        mcpCapabilities: { http: true, sse: false },
         promptCapabilities: {
           image: true,
           audio: false,
@@ -350,8 +349,6 @@ export class PiAcpAgent {
       checkForUpdates && version ? buildUpdateNotice(version) : null
     )
 
-    // MCP servers mount on the pi process through the bundled bridge extension
-    // (spawn env + --extension); the stored copy stays as the session record.
     const session = await this.sessions.create({
       cwd: params.cwd,
       mcpServers: params.mcpServers,
@@ -1279,7 +1276,8 @@ export class PiAcpAgent {
       proc = await PiRpcProcess.spawn({
         cwd: params.cwd,
         fork: { sessionPath: source.sessionFile, sessionId: forkId },
-        piCommand: process.env.PI_ACP_PI_COMMAND
+        piCommand: process.env.PI_ACP_PI_COMMAND,
+        ...handoffSpawnArgs(params.mcpServers ?? [])
       })
       const state = (await proc.getState()) as { sessionId?: unknown; sessionFile?: unknown } | null
       forkFile = typeof state?.sessionFile === 'string' ? state.sessionFile : null

@@ -1,43 +1,43 @@
 /**
- * Mounts ACP session/new MCP servers inside pi without core changes.
- *
- * pi-acp spawns pi with `--extension <this file>` and PI_ACP_MCP_SERVERS set to
- * a JSON array of {name, config} in mcp.json shape. Entries register during
- * extension load, so the MCP extension connects them on session_start like any
- * later registration. A malformed handoff throws during load, failing the spawn
- * instead of running a session whose servers silently never arrive.
- *
- * No imports: pi loads this file directly (jiti handles .ts, node handles the
- * bundled .js), so it must stay dependency-free.
+ * pi extension, loaded with `--extension`, that registers the ACP client's MCP servers.
+ * pi loads this file on its own, so it must stay free of runtime imports.
  */
+import type { McpHandoff } from './mcp-handoff.js'
 
-interface HandoffEntry {
-  name?: unknown
-  config?: unknown
+interface BridgeContext {
+  ui: { notify(message: string, type: 'warning'): void }
 }
 
 interface BridgeApi {
-  registerMcpServer(name: string, config: unknown): void
+  registerMcpServer?(name: string, config: unknown): void
+  on(event: 'session_start', handler: (event: unknown, ctx: BridgeContext) => void): void
 }
 
+// Outlives the module, which pi evaluates again on reload.
+const store = globalThis as { piAcpMcpHandoff?: string }
+
 export default function (pi: BridgeApi): void {
-  const raw = process.env.PI_ACP_MCP_SERVERS
-  if (raw === undefined || raw === '') return
-  let entries: unknown
-  try {
-    entries = JSON.parse(raw)
-  } catch {
-    throw new Error('PI_ACP_MCP_SERVERS is not valid JSON')
-  }
-  if (!Array.isArray(entries)) throw new Error('PI_ACP_MCP_SERVERS must be a JSON array')
-  for (const entry of entries) {
-    const candidate = entry as HandoffEntry
-    if (typeof candidate?.name !== 'string' || candidate.name.length === 0) {
-      throw new Error('PI_ACP_MCP_SERVERS entry needs a non-empty string name')
+  // Removed so that the model's shell commands don't inherit the servers' credentials.
+  store.piAcpMcpHandoff = process.env.PI_ACP_MCP_SERVERS ?? store.piAcpMcpHandoff
+  delete process.env.PI_ACP_MCP_SERVERS
+  if (!store.piAcpMcpHandoff) return
+
+  const { servers, warnings } = JSON.parse(store.piAcpMcpHandoff) as McpHandoff
+  const problems = [...warnings]
+  if (!pi.registerMcpServer) {
+    if (servers.length > 0) problems.push('MCP servers skipped: this version of pi has no MCP support')
+  } else {
+    for (const { name, config } of servers) {
+      try {
+        pi.registerMcpServer(name, config)
+      } catch (error) {
+        problems.push(`MCP server "${name}" skipped: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
-    if (typeof candidate.config !== 'object' || candidate.config === null) {
-      throw new Error(`PI_ACP_MCP_SERVERS entry "${candidate.name}" needs a config object`)
-    }
-    pi.registerMcpServer(candidate.name, candidate.config)
   }
+
+  if (problems.length === 0) return
+  pi.on('session_start', (_event, ctx) => {
+    for (const problem of problems) ctx.ui.notify(problem, 'warning')
+  })
 }

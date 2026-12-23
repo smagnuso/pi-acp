@@ -1,84 +1,70 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import type { McpServer } from '@agentclientprotocol/sdk'
 import bridge from '../../src/acp/pi-mcp-bridge.js'
-import { MCP_SERVERS_ENV, handoffSpawnArgs, mcpBridgePath, toPiMcpHandoff } from '../../src/acp/mcp-handoff.js'
+import { MCP_SERVERS_ENV, handoffSpawnArgs, toPiMcpHandoff } from '../../src/acp/mcp-handoff.js'
 
-// pi#11067 companion, extension-bridge shape: the session/new array travels as
-// env into a bundled --extension instead of a core RPC command.
+const stdio = (name: string): McpServer => ({ name, command: '/bin/echo', args: ['hi'], env: [] })
 
-test('toPiMcpHandoff translates stdio and HTTP elements', () => {
+test('toPiMcpHandoff translates stdio and HTTP servers, keeping values literal', () => {
+  const { servers, warnings } = toPiMcpHandoff([
+    { name: 'probe', command: '/bin/echo', args: ['hi'], env: [{ name: 'A', value: 'a$b' }] },
+    { name: 'web', type: 'http', url: 'https://example.com/mcp', headers: [{ name: 'H', value: '!v' }] }
+  ])
+
+  assert.deepEqual(servers, [
+    { name: 'probe', config: { command: '/bin/echo', args: ['hi'], env: { A: 'a$$b' } } },
+    { name: 'web', config: { type: 'http', url: 'https://example.com/mcp', headers: { H: '$!v' } } }
+  ])
+  assert.deepEqual(warnings, [])
+})
+
+test('toPiMcpHandoff skips SSE servers with a warning', () => {
+  const { servers, warnings } = toPiMcpHandoff([
+    { name: 'stream', type: 'sse', url: 'https://example.com/sse', headers: [] },
+    stdio('probe')
+  ])
+
   assert.deepEqual(
-    toPiMcpHandoff([
-      { name: 'probe', command: '/bin/echo', args: ['hi'], env: [{ name: 'A', value: 'b' }] },
-      { name: 'web', type: 'http', url: 'https://example.com/mcp', headers: [{ name: 'H', value: 'v' }] }
-    ] as any),
-    [
-      { name: 'probe', config: { command: '/bin/echo', args: ['hi'], env: { A: 'b' } } },
-      { name: 'web', config: { type: 'http', url: 'https://example.com/mcp', headers: { H: 'v' } } }
-    ]
+    servers.map(s => s.name),
+    ['probe']
+  )
+  assert.match(warnings[0] ?? '', /"stream" skipped.*sse/)
+})
+
+test('toPiMcpHandoff makes names pi accepts and keeps them distinct', () => {
+  const { servers } = toPiMcpHandoff([stdio('my server'), stdio('my-server'), stdio('my_server')])
+
+  assert.deepEqual(
+    servers.map(s => s.name),
+    ['my_server', 'my-server_2', 'my_server_3']
   )
 })
 
-test('toPiMcpHandoff refuses SSE and ACP-transport elements', () => {
-  for (const server of [
-    { name: 'stream', type: 'sse', url: 'https://example.com/sse', headers: [] },
-    { name: 'chan', type: 'acp', id: 'x' }
-  ]) {
-    let threw = false
-    try {
-      toPiMcpHandoff([server] as any)
-    } catch (e: any) {
-      threw = true
-      assert.equal(e?.code, -32602)
-      assert.match(String(e?.data?.message ?? e?.message ?? e), /stdio and HTTP/i)
-    }
-    assert.equal(threw, true)
-  }
-})
-
-test('handoffSpawnArgs is empty without servers and points at a real bridge file otherwise', () => {
+test('handoffSpawnArgs adds the bridge only when the client sent servers', () => {
   assert.deepEqual(handoffSpawnArgs([]), {})
-  const args = handoffSpawnArgs([{ name: 'probe', command: '/bin/echo', args: [], env: [] }] as any)
+  const args = handoffSpawnArgs([stdio('probe')])
   assert.equal(args.extraArgs?.[0], '--extension')
-  const bridge = args.extraArgs?.[1] ?? ''
-  assert.equal(existsSync(bridge), true)
-  const entries = JSON.parse(args.env?.[MCP_SERVERS_ENV] ?? '[]')
-  assert.deepEqual(entries, [{ name: 'probe', config: { command: '/bin/echo', args: [], env: {} } }])
+  assert.equal(existsSync(args.extraArgs?.[1] ?? ''), true)
 })
 
-test('bridge registers handoff entries and ignores a missing handoff', () => {
-  const registered: Array<{ name: string; config: unknown }> = []
-  const saved = process.env[MCP_SERVERS_ENV]
-  try {
-    delete process.env[MCP_SERVERS_ENV]
-    const record = (name: string, config: unknown): void => {
-      registered.push({ name, config })
-    }
-    bridge({ registerMcpServer: record })
-    assert.equal(registered.length, 0)
-    process.env[MCP_SERVERS_ENV] = JSON.stringify([{ name: 'a', config: { command: 'x' } }])
-    bridge({ registerMcpServer: record })
-    assert.deepEqual(registered, [{ name: 'a', config: { command: 'x' } }])
-  } finally {
-    if (saved === undefined) delete process.env[MCP_SERVERS_ENV]
-    else process.env[MCP_SERVERS_ENV] = saved
+test('bridge registers servers, removes the env var and survives a reload', () => {
+  const registered: string[] = []
+  const notices: string[] = []
+  const pi: Parameters<typeof bridge>[0] = {
+    registerMcpServer: name => {
+      if (name === 'bad') throw new Error('nope')
+      registered.push(name)
+    },
+    on: (_event, handler) => handler({}, { ui: { notify: message => notices.push(message) } })
   }
-})
+  process.env[MCP_SERVERS_ENV] = JSON.stringify(toPiMcpHandoff([stdio('bad'), stdio('good')]))
 
-test('bridge fails loudly on a malformed handoff', () => {
-  const saved = process.env[MCP_SERVERS_ENV]
-  try {
-    for (const raw of ['{nope', '[1]', '[{"name":"","config":{}}]', '[{"name":"a"}]']) {
-      process.env[MCP_SERVERS_ENV] = raw
-      assert.throws(() => bridge({ registerMcpServer: () => {} }), /PI_ACP_MCP_SERVERS/)
-    }
-  } finally {
-    if (saved === undefined) delete process.env[MCP_SERVERS_ENV]
-    else process.env[MCP_SERVERS_ENV] = saved
-  }
-})
+  bridge(pi)
+  assert.equal(process.env[MCP_SERVERS_ENV], undefined)
+  bridge(pi)
 
-test('mcpBridgePath resolves inside the repo', () => {
-  assert.equal(existsSync(mcpBridgePath()), true)
+  assert.deepEqual(registered, ['good', 'good'])
+  assert.match(notices[0] ?? '', /"bad" skipped: nope/)
 })

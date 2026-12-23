@@ -229,7 +229,7 @@ Project layout:
 ## Limitations
 
 - No ACP filesystem delegation (`fs/*`) and no ACP terminal delegation (`terminal/*`). pi reads/writes and executes locally.
-- MCP servers from ACP params mount on the pi process through a bundled `--extension` bridge (stdio and HTTP transports; SSE/ACP-transport elements refuse the session).
+- MCP servers sent by the ACP client are passed to pi's built-in MCP support (stdio and HTTP; SSE and ACP-transport servers are skipped with a warning). A server with the same name in pi's `mcp.json` takes precedence.
 - Assistant streaming is currently sent as `agent_message_chunk` (no separate thought stream).
 - Queue is implemented client-side and should work like pi's `one-at-a-time`
 - ~~ACP clients don't yet suport session history, but ACP sessions from `pi-acp` can be `/resume`d in pi directly~~
